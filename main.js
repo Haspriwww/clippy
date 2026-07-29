@@ -242,6 +242,47 @@ function createTray() {
   tray.on('click', () => showWindow());
 }
 
+/*
+// ─── AUTO-UPDATE (electron-updater) ───
+// To enable auto-updates:
+//   1. Uncomment this block and the require at the top
+//   2. Publish your builds to a GitHub release, S3, or custom server
+//   3. Set the "publish" config in package.json build block
+//   4. Build and distribute the signed/notarized installer
+//
+// const { autoUpdater } = require('electron-updater');
+// autoUpdater.logger = require('electron-log');
+// autoUpdater.logger.transports.file.level = 'info';
+//
+// autoUpdater.on('update-available', (info) => {
+//   const dialog = require('electron').dialog;
+//   dialog.showMessageBox({
+//     type: 'info',
+//     title: 'Update Available',
+//     message: `Version ${info.version} is available. Downloading...`
+//   });
+// });
+//
+// autoUpdater.on('update-downloaded', (info) => {
+//   const dialog = require('electron').dialog;
+//   dialog.showMessageBox({
+//     type: 'info',
+//     title: 'Update Ready',
+//     message: `Version ${info.version} downloaded. Restart to install?`,
+//     buttons: ['Restart', 'Later']
+//   }).then(({ response }) => {
+//     if (response === 0) autoUpdater.quitAndInstall();
+//   });
+// });
+//
+// autoUpdater.on('error', (err) => {
+//   console.error('Auto-updater error:', err);
+// });
+//
+// Check for updates after app is ready (non-blocking):
+//   autoUpdater.checkForUpdates();
+*/
+
 app.whenReady().then(() => {
   createWindow();
   createTray();
