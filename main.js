@@ -1,6 +1,7 @@
 const { app, clipboard, globalShortcut, Tray, Menu, BrowserWindow, nativeImage, ipcMain, screen, Notification } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 
 const MAX_ITEMS = 50;
 const POLL_INTERVAL = 800;
@@ -10,9 +11,83 @@ let mainWindow = null;
 let pollTimer = null;
 let lastClipboardText = '';
 let lastClipboardImageHash = '';
+let launchAtStartup = false;
+
+const isAutoStart = process.argv.includes('--autostart');
 
 function getStoragePath() {
   return path.join(app.getPath('userData'), 'clipboard-history.json');
+}
+
+function getConfigPath() {
+  return path.join(app.getPath('userData'), 'config.json');
+}
+
+function loadConfig() {
+  try {
+    return JSON.parse(fs.readFileSync(getConfigPath(), 'utf-8'));
+  } catch {
+    return {};
+  }
+}
+
+function saveConfig(config) {
+  fs.writeFileSync(getConfigPath(), JSON.stringify(config, null, 2));
+}
+
+function getLaunchAtStartup() {
+  const config = loadConfig();
+  return config.launchAtStartup === true;
+}
+
+function setLaunchAtStartup(enable) {
+  const config = loadConfig();
+  config.launchAtStartup = enable;
+  saveConfig(config);
+
+  if (process.platform === 'linux') {
+    setLinuxAutoStart(enable);
+  } else {
+    app.setLoginItemSettings({
+      openAtLogin: enable,
+      args: ['--autostart']
+    });
+  }
+  launchAtStartup = enable;
+}
+
+function setLinuxAutoStart(enable) {
+  const desktopDir = path.join(os.homedir(), '.config', 'autostart');
+  const desktopFile = path.join(desktopDir, 'clipboard-manager.desktop');
+  if (!enable) {
+    try { fs.unlinkSync(desktopFile); } catch {}
+    return;
+  }
+  const exePath = process.env.APPIMAGE || app.getPath('exe');
+  const content = `[Desktop Entry]
+Type=Application
+Name=Clippy
+Exec=${exePath} --autostart
+Hidden=false
+NoDisplay=false
+X-GNOME-Autostart-enabled=true
+`;
+  fs.mkdirSync(desktopDir, { recursive: true });
+  fs.writeFileSync(desktopFile, content, 'utf-8');
+}
+
+function syncLaunchAtStartupFromOS() {
+  if (process.platform === 'linux') {
+    const desktopFile = path.join(os.homedir(), '.config', 'autostart', 'clipboard-manager.desktop');
+    const exists = fs.existsSync(desktopFile);
+    const config = loadConfig();
+    if (config.launchAtStartup !== exists) {
+      config.launchAtStartup = exists;
+      saveConfig(config);
+    }
+    return exists;
+  }
+  return app.getLoginItemSettings().openAtLogin;
 }
 
 function loadItems() {
@@ -230,15 +305,29 @@ function toggleWindow() {
   }
 }
 
-function createTray() {
-  tray = new Tray(createTrayIcon());
-  tray.setToolTip('Clippy - Clipboard Manager');
+function rebuildTrayMenu() {
+  launchAtStartup = getLaunchAtStartup();
   const contextMenu = Menu.buildFromTemplate([
     { label: 'Open Clipboard', click: () => showWindow() },
+    { type: 'separator' },
+    {
+      label: launchAtStartup ? '✓ Launch at startup' : '  Launch at startup',
+      click: () => {
+        const newVal = !getLaunchAtStartup();
+        setLaunchAtStartup(newVal);
+        rebuildTrayMenu();
+      }
+    },
     { type: 'separator' },
     { label: 'Quit', click: () => { app.isQuitting = true; app.quit(); } }
   ]);
   tray.setContextMenu(contextMenu);
+}
+
+function createTray() {
+  tray = new Tray(createTrayIcon());
+  tray.setToolTip('Clippy - Clipboard Manager');
+  rebuildTrayMenu();
   tray.on('click', () => showWindow());
 }
 
@@ -284,6 +373,7 @@ function createTray() {
 */
 
 app.whenReady().then(() => {
+  launchAtStartup = syncLaunchAtStartupFromOS();
   createWindow();
   createTray();
   startPolling();
@@ -294,6 +384,11 @@ app.whenReady().then(() => {
 
   if (!ret) {
     console.warn('Global shortcut registration failed');
+  }
+
+  const openedAtLogin = app.getLoginItemSettings().wasOpenedAtLogin;
+  if (isAutoStart || openedAtLogin) {
+    mainWindow.hide();
   }
 });
 
@@ -357,4 +452,14 @@ ipcMain.handle('update-label', (e, id, label) => {
 
 ipcMain.handle('hide-window', () => {
   if (mainWindow) mainWindow.hide();
+});
+
+ipcMain.handle('get-launch-at-startup', () => {
+  return getLaunchAtStartup();
+});
+
+ipcMain.handle('set-launch-at-startup', (e, enable) => {
+  setLaunchAtStartup(enable);
+  rebuildTrayMenu();
+  return enable;
 });
