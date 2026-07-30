@@ -1,45 +1,72 @@
-# Clippy — Tauri edition
+# Clippy
 
-A rebuild of the Clippy clipboard manager on [Tauri v2](https://tauri.app) (Rust backend + system webview) instead of Electron. Same UI and feature set, a fraction of the binary size and memory footprint.
+A lightweight desktop clipboard manager that runs in your system tray. Never lose track of what you copied.
 
-## Features (parity with the Electron app)
+Built with [Tauri v2](https://tauri.app) — Rust backend + native webview.
 
-- Persistent clipboard history (text + images), max 50 items, pinned items always kept
-- Background clipboard polling (800 ms) for text and images
-- Pin, delete, clear-unpinned, copy-back, add manual snippet, per-item labels
-- Search + tabs (All / History / Top / Notes)
-- Frameless, always-on-top window that pops up near the cursor
-- Global shortcut **⌘⇧V** (macOS) / **Ctrl+Shift+V** (Win/Linux) to toggle
-- System-tray menu: Open, Launch at startup (checkable), Quit
-- Auto-hide on blur; launch-at-startup via the autostart plugin
-- Tray-only on macOS (no dock icon)
+## Features
 
-## Architecture
+- **Clipboard history** — automatically captures text and images as you copy (polling every 800ms)
+- **Pinning** — keep important items from being cleared (star icon on any item)
+- **Search** — filter through your history by content
+- **Tabs** — All, History, Top (by usage count), and Notes (items with labels)
+- **Manual snippets** — add text items directly via the + button
+- **Copy back** — click any item to copy it back to your clipboard
+- **Auto-hide** — window closes when it loses focus (release builds)
+- **Global shortcut** — `Ctrl+Shift+V` (Win/Linux) or `⌘⇧V` (macOS) to toggle the window
+- **System tray** — open, toggle launch-at-startup, and quit from the tray menu
+- **Persistent storage** — history saved to JSON at `~/Library/Application Support/com.clipboard.manager/clipboard-history.json`
+- **50 item limit** — oldest unpinned items are automatically trimmed
 
-| Concern | Electron | Tauri |
-|---|---|---|
-| Backend | `main.js` (Node) | `src-tauri/src/main.rs` (Rust) |
-| IPC | `ipcMain` / `preload.js` | `#[tauri::command]` + `tauri-shim.js` |
-| Clipboard | `electron.clipboard` | `tauri-plugin-clipboard-manager` |
-| Global shortcut | `globalShortcut` | `tauri-plugin-global-shortcut` |
-| Autostart | `app.setLoginItemSettings` | `tauri-plugin-autostart` |
-| Storage | JSON in `userData` | JSON in `app_data_dir` |
+## Screenshots
 
-The frontend (`src/index.html`, `style.css`, `app.js`) is reused unchanged. `src/tauri-shim.js` maps the old `window.electronAPI` surface onto Tauri's `invoke`/`listen`, so `app.js` didn't need edits.
+*(add screenshots here)*
 
-Data lives at `~/Library/Application Support/com.clipboard.manager/clipboard-history.json` (macOS).
+## Getting started
 
-## Develop
+### Prerequisites
+
+- [Rust](https://rustup.rs/) (edition 2021, MSRV 1.77)
+- Node.js and npm (for the Tauri CLI)
+
+### Development
 
 ```bash
+# Install dependencies
 npm install
-npm run dev      # tauri dev — hot-runs the debug binary
+
+# Run in dev mode (window shows on launch, stays open on blur for DevTools)
+npm run dev
 ```
 
-In debug builds the window auto-shows on launch and does **not** auto-hide on blur (so devtools stays usable). Release builds start hidden (tray-only) and hide on blur.
-
-## Build a distributable
+### Build
 
 ```bash
-npm run build    # tauri build — produces .app + .dmg under src-tauri/target/release/bundle
+npm run build
 ```
+
+Produces a `.app` + `.dmg` (macOS) or `.exe` installer (Windows) under `src-tauri/target/release/bundle`.
+
+## Keyboard shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+Shift+V` / `⌘⇧V` | Toggle Clippy window |
+| `Escape` | Hide window (when no modal is open) |
+| `Ctrl+Enter` | Confirm add-snippet modal |
+| `Escape` | Close add-snippet modal |
+
+## Tech stack
+
+| Layer | Technology |
+|---|---|
+| Frontend | HTML, CSS (vanilla), JavaScript |
+| Backend | Rust (Tauri v2) |
+| Clipboard | `tauri-plugin-clipboard-manager` |
+| Global shortcuts | `tauri-plugin-global-shortcut` |
+| Autostart | `tauri-plugin-autostart` |
+| Storage | Local JSON file |
+
+## License
+
+MIT
