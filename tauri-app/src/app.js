@@ -151,7 +151,7 @@ function renderGrid(container, gridItems, isPinned) {
 function renderList(listItems) {
   itemsList.innerHTML = '';
   if (!listItems.length) {
-    itemsList.innerHTML = '<div class="list-empty">No items yet — start copying!</div>';
+    itemsList.innerHTML = '<div class="list-empty">No items yet — press ⌘/Ctrl + Shift + C to save the clipboard</div>';
     return;
   }
   listItems.forEach(item => {

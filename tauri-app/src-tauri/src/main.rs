@@ -4,8 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -16,9 +15,9 @@ use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_notification::NotificationExt;
 
 const MAX_ITEMS: usize = 50;
-const POLL_INTERVAL_MS: u64 = 800;
 
 // ─── Model ───────────────────────────────────────────────────────────────
 
@@ -44,12 +43,6 @@ struct Item {
 #[derive(Serialize, Deserialize, Default)]
 struct Store {
     items: Vec<Item>,
-}
-
-#[derive(Default)]
-struct PollState {
-    last_text: String,
-    last_image_hash: String,
 }
 
 // ─── Storage ─────────────────────────────────────────────────────────────
@@ -167,16 +160,6 @@ fn add_item_internal(app: &AppHandle, item_type: &str, content: String) -> Optio
 
 // ─── Image helpers ───────────────────────────────────────────────────────
 
-fn hash_image(img: &tauri::image::Image) -> String {
-    let rgba = img.rgba();
-    let mut hash: i64 = 0;
-    for &b in rgba.iter().take(1024) {
-        hash = (hash << 5).wrapping_sub(hash).wrapping_add(b as i64);
-        hash &= 0xffff_ffff;
-    }
-    format!("{}x{}:{}", img.width(), img.height(), hash)
-}
-
 fn image_to_data_url(img: &tauri::image::Image) -> Option<String> {
     let (w, h) = (img.width(), img.height());
     let rgba = img.rgba().to_vec();
@@ -264,20 +247,9 @@ fn copy_item(app: AppHandle, id: String) -> bool {
     let item = items[pos].clone();
     if item.item_type == "text" {
         let _ = app.clipboard().write_text(item.content.clone());
-        // Remember what we just wrote so the poller doesn't re-add it.
-        if let Some(state) = app.try_state::<Mutex<PollState>>() {
-            let mut s = state.lock().unwrap();
-            s.last_text = item.content.clone();
-            s.last_image_hash.clear();
-        }
     } else if item.item_type == "image" {
         if let Some(img) = data_url_to_image(&item.content) {
             let _ = app.clipboard().write_image(&img);
-            if let Some(state) = app.try_state::<Mutex<PollState>>() {
-                let mut s = state.lock().unwrap();
-                s.last_image_hash = hash_image(&img);
-                s.last_text.clear();
-            }
         }
     }
     items[pos].last_used_at = now_ms();
@@ -308,15 +280,51 @@ fn set_launch_at_startup(app: AppHandle, enable: bool) -> bool {
     enable
 }
 
-// ─── Window ──────────────────────────────────────────────────────────────
+// ─── Clipboard capture ─────────────────────────────────────────────────────
 
-fn emit_update(app: &AppHandle, item: &Item) {
-    if let Some(w) = app.get_webview_window("main") {
-        if w.is_visible().unwrap_or(false) {
-            let _ = app.emit("clipboard-update", item);
+/// Saves whatever is currently on the system clipboard (text, else image) into
+/// Clippy's history. Triggered by the capture shortcut — Clippy does NOT capture
+/// automatically, so an ordinary Cmd/Ctrl+C never lands here.
+fn capture_clipboard(app: &AppHandle) {
+    let cb = app.clipboard();
+
+    let captured = if let Ok(text) = cb.read_text() {
+        if text.is_empty() {
+            false
+        } else {
+            add_item_internal(app, "text", text);
+            true
         }
+    } else if let Ok(img) = cb.read_image() {
+        match image_to_data_url(&img) {
+            Some(data_url) => {
+                add_item_internal(app, "image", data_url);
+                true
+            }
+            None => false,
+        }
+    } else {
+        false
+    };
+
+    if captured {
+        // Refresh the list if the window is open.
+        if let Some(w) = app.get_webview_window("main") {
+            if w.is_visible().unwrap_or(false) {
+                let _ = app.emit("refresh-items", load_items(app));
+            }
+        }
+        // Confirm the save — the window is usually hidden when this is pressed.
+        let _ = app
+            .notification()
+            .builder()
+            .title("Clippy")
+            .body("Saved to clipboard history")
+            .show();
     }
 }
+
+// ─── Window ──────────────────────────────────────────────────────────────
 
 fn show_window(app: &AppHandle) {
     let Some(w) = app.get_webview_window("main") else {
@@ -475,95 +483,18 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-// ─── Clipboard polling ───────────────────────────────────────────────────
-
-fn check_clipboard(app: &AppHandle) {
-    let cb = app.clipboard();
-
-    if let Ok(text) = cb.read_text() {
-        if !text.is_empty() {
-            let changed = {
-                let s = app.state::<Mutex<PollState>>();
-                let s = s.lock().unwrap();
-                text != s.last_text
-            };
-            if changed {
-                {
-                    let s = app.state::<Mutex<PollState>>();
-                    let mut s = s.lock().unwrap();
-                    s.last_text = text.clone();
-                    s.last_image_hash.clear();
-                }
-                if let Some(item) = add_item_internal(app, "text", text) {
-                    emit_update(app, &item);
-                }
-                return;
-            }
-        }
-    }
-
-    if let Ok(img) = cb.read_image() {
-        let hash = hash_image(&img);
-        let changed = {
-            let s = app.state::<Mutex<PollState>>();
-            let s = s.lock().unwrap();
-            hash != s.last_image_hash
-        };
-        if changed {
-            {
-                let s = app.state::<Mutex<PollState>>();
-                let mut s = s.lock().unwrap();
-                s.last_image_hash = hash;
-                s.last_text.clear();
-            }
-            if let Some(data_url) = image_to_data_url(&img) {
-                if let Some(item) = add_item_internal(app, "image", data_url) {
-                    emit_update(app, &item);
-                }
-            }
-        }
-    }
-}
-
-fn start_polling(app: AppHandle) {
-    std::thread::spawn(move || {
-        // Seed current clipboard so existing content isn't captured on launch.
-        {
-            let cb = app.clipboard();
-            let text = cb.read_text().unwrap_or_default();
-            let img_hash = cb.read_image().ok().map(|i| hash_image(&i)).unwrap_or_default();
-            let s = app.state::<Mutex<PollState>>();
-            let mut s = s.lock().unwrap();
-            s.last_text = text;
-            s.last_image_hash = img_hash;
-        }
-        loop {
-            std::thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
-            check_clipboard(&app);
-        }
-    });
-}
-
 // ─── Entry point ─────────────────────────────────────────────────────────
 
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--autostart"]),
         ))
-        .plugin(
-            tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
-                    if event.state() == ShortcutState::Pressed {
-                        toggle_window(app);
-                    }
-                })
-                .build(),
-        )
-        .manage(Mutex::new(PollState::default()))
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             get_items,
             add_item,
@@ -595,12 +526,27 @@ fn main() {
             let mods = Modifiers::SUPER | Modifiers::SHIFT;
             #[cfg(not(target_os = "macos"))]
             let mods = Modifiers::CONTROL | Modifiers::SHIFT;
-            let shortcut = Shortcut::new(Some(mods), Code::KeyV);
-            if let Err(e) = app.global_shortcut().register(shortcut) {
-                eprintln!("Failed to register global shortcut: {e}");
-            }
 
-            start_polling(handle.clone());
+            let gs = app.global_shortcut();
+            // Cmd/Ctrl+Shift+V — toggle the Clippy window.
+            let toggle = Shortcut::new(Some(mods), Code::KeyV);
+            if let Err(e) = gs.on_shortcut(toggle, |app, _s, event| {
+                if event.state() == ShortcutState::Pressed {
+                    toggle_window(app);
+                }
+            }) {
+                eprintln!("Failed to register toggle shortcut: {e}");
+            }
+            // Cmd/Ctrl+Shift+C — save the current clipboard into history. Plain
+            // Cmd/Ctrl+C is never captured; this is the only way in.
+            let capture = Shortcut::new(Some(mods), Code::KeyC);
+            if let Err(e) = gs.on_shortcut(capture, |app, _s, event| {
+                if event.state() == ShortcutState::Pressed {
+                    capture_clipboard(app);
+                }
+            }) {
+                eprintln!("Failed to register capture shortcut: {e}");
+            }
 
             // First run: ask whether to launch Clippy at login, then remember
             // the answer so we never prompt again.
